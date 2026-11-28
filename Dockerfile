@@ -14,7 +14,12 @@ COPY evaluator.py ./evaluator.py
 COPY tester_eval.py ./tester_eval.py
 COPY tester_client.py ./tester_client.py
 
-RUN mkdir -p /data
+RUN addgroup -S -g 10001 tester && \
+    adduser -S -D -H -u 10001 -G tester tester && \
+    mkdir -p /data && \
+    chown tester:tester /data
 VOLUME ["/data"]
+
+USER tester:tester
 
 CMD ["python", "tester_client.py"]

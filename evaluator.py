@@ -105,30 +105,50 @@ def http_redirect_check(ip: str, host: str, timeout: float) -> bool:
 
 
 def edgeone_https_check(ip: str, domain: str, timeout: float) -> Tuple[Optional[float], bool, str, str]:
+    sock = None
+    ssock = None
     try:
-        start = time.time()
+        started = time.monotonic()
+        deadline = started + max(0.0, timeout)
+
+        def remaining() -> float:
+            value = deadline - time.monotonic()
+            if value <= 0:
+                raise TimeoutError("EdgeOne HTTPS deadline exceeded")
+            return value
+
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
+        sock.settimeout(remaining())
         sock.connect((ip, 443))
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
+        sock.settimeout(remaining())
         ssock = context.wrap_socket(sock, server_hostname=domain)
+        ssock.settimeout(remaining())
         ssock.sendall(f"GET / HTTP/1.1\r\nHost: {domain}\r\nConnection: close\r\n\r\n".encode())
         data = b""
-        while True:
-            chunk = ssock.recv(4096)
+        header_end = -1
+        max_header_bytes = 64 * 1024
+        while len(data) <= max_header_bytes:
+            ssock.settimeout(remaining())
+            chunk = ssock.recv(min(4096, max_header_bytes + 1 - len(data)))
             if not chunk:
                 break
             data += chunk
-        ssock.close()
-        latency = (time.time() - start) * 1000
-        text = data.decode(errors="ignore")
-        if not text.startswith("HTTP/"):
+            header_end = data.find(b"\r\n\r\n")
+            if header_end >= 0:
+                break
+        if header_end < 0:
+            return None, False, "", ""
+        latency = (time.monotonic() - started) * 1000
+        text = data[:header_end].decode(errors="ignore")
+        lines = text.split("\r\n")
+        if not lines or not lines[0].startswith("HTTP/"):
             return None, False, "", ""
         server = ""
         eo_uuid = ""
-        for line in text.split("\r\n"):
+        for line in lines[1:]:
             lower = line.lower()
             if lower.startswith("server:"):
                 server = line.split(":", 1)[1].strip()
@@ -140,6 +160,11 @@ def edgeone_https_check(ip: str, domain: str, timeout: float) -> Tuple[Optional[
         return latency, is_edgeone, server, eo_uuid
     except Exception:
         return None, False, "", ""
+    finally:
+        if ssock is not None:
+            ssock.close()
+        elif sock is not None:
+            sock.close()
 
 
 def group_by_subnet(ips: List[str]) -> Dict[str, List[str]]:

@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -153,7 +154,18 @@ def load_cached_token(path: Path) -> str:
 
 def save_cached_token(path: Path, token: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(token.strip() + "\n", encoding="utf-8")
+    fd, temporary = tempfile.mkstemp(prefix=".tester-token-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if os.name != "nt":
+                os.fchmod(f.fileno(), 0o600)
+            f.write(token.strip() + "\n")
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
 
 
 def clear_cached_token(path: Path) -> None:
